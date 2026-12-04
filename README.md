@@ -2,13 +2,13 @@
 
 为 VS Code、Cursor 和 Qoder 提供接近 GoLand 的 Git 工作流：**分支 → 提交 → 文件 → Diff**。
 
-[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=PRCooper.orbit-git) · [安装包与源码下载](https://github.com/qimaotech/orbit-git/releases/tag/v0.15.1) · [问题反馈](https://github.com/cpr117/orbit-git/issues) · [MIT License](LICENSE)
+[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=PRCooper.orbit-git) · [安装包与源码下载](https://github.com/qimaotech/orbit-git/releases/tag/v0.15.2) · [问题反馈](https://github.com/cpr117/orbit-git/issues) · [MIT License](LICENSE)
 
 ## 安装与打开
 
 需要桌面版 VS Code 1.95+ 或兼容编辑器、本地 Git 2.28+，以及受信任的 Git 工作区。
 
-当前版本为 **Orbit Git 0.15.1 稳定版**，扩展 ID 为 `PRCooper.orbit-git`。
+当前版本为 **Orbit Git 0.15.2 稳定版**，扩展 ID 为 `PRCooper.orbit-git`。
 
 **VS Code 推荐从 Marketplace 安装**：在扩展面板搜索 `PRCooper.orbit-git`，确认发布者为 `PRCooper`；也可直接运行：
 
@@ -20,11 +20,11 @@ code --install-extension PRCooper.orbit-git
 
 **Cursor、Qoder 或离线安装**：
 
-1. 下载组织仓库的 [orbit-git-0.15.1.vsix](https://github.com/qimaotech/orbit-git/releases/download/v0.15.1/orbit-git-0.15.1.vsix)。[源码与 SHA256 校验文件](https://github.com/qimaotech/orbit-git/releases/tag/v0.15.1)位于同一发行版本。
+1. 下载组织仓库的 [orbit-git-0.15.2.vsix](https://github.com/qimaotech/orbit-git/releases/download/v0.15.2/orbit-git-0.15.2.vsix)。[源码与 SHA256 校验文件](https://github.com/qimaotech/orbit-git/releases/tag/v0.15.2)位于同一发行版本。
 2. 在扩展面板的 `…` 中选择 **从 VSIX 安装**。安装后确认显示名为 **Orbit Git**、发布者为 `PRCooper`，再重新加载编辑器。
 3. 打开 Git 项目，点击状态栏 **Orbit Git**，或运行命令 **Orbit Git: 打开功能菜单**。
 
-VSIX 命令行安装示例：`code --install-extension ./orbit-git-0.15.1.vsix`；Cursor 使用 `cursor --install-extension ./orbit-git-0.15.1.vsix`。请替换为实际包名，并在下载目录中执行。
+VSIX 命令行安装示例：`code --install-extension ./orbit-git-0.15.2.vsix`；Cursor 使用 `cursor --install-extension ./orbit-git-0.15.2.vsix`。请替换为实际包名，并在下载目录中执行。
 
 打开提交图的快捷键：macOS `Cmd+Alt+G`，Windows / Linux `Ctrl+Alt+G`。
 
@@ -66,7 +66,7 @@ macOS 12+ 本地工作区默认使用原生小窗；Windows、Linux 和远程工
 - **多选提交**：从“最旧所选提交的父版本”比较到“最新所选提交”，包含最旧那次提交及区间内的中间修改。恰好选择两个提交时，也可点击 **仅比两个快照**。
 - **分支与当前分支比较**：比较两个已提交快照，不包含本地改动。
 - **分支与工作区比较**：包含已暂存、未暂存和未跟踪文件，范围为所选 Git 仓库。
-- **目录比较**：左侧源代码管理顶部显示 **对比** 文件树，右侧使用编辑器原生 Diff。关闭对比标签页后，文件树自动隐藏。
+- **目录比较**：默认在源代码管理顶部显示 **对比**，关闭对应的 Diff 后隐藏。想保留结果，在设置中搜索 `gitWorkbench.comparisonLocation` 并选择 **独立侧栏**。从活动栏打开 **Orbit Git 对比** 即可继续查看，点击文件会重新打开原生 Diff。
 
 对比树的 `…` 菜单支持树形 / 列表切换、按名称 / 路径 / 状态排序；工具栏支持搜索、刷新和全部折叠。
 
@@ -95,6 +95,7 @@ macOS 12+ 本地工作区默认使用原生小窗；Windows、Linux 和远程工
 | 设置 | 默认值 | 说明 |
 | --- | --- | --- |
 | `gitWorkbench.historyPresentation` | `popup` | macOS 本地优先小窗；不支持的环境或首次小窗启动失败时自动使用标签页。`editor` 始终使用标签页 |
+| `gitWorkbench.comparisonLocation` | `sourceControl` | `sourceControl` 在源代码管理中展示；`sidebar` 使用独立侧栏，保留本次结果，自动刷新已保存的工作区变更 |
 | `gitWorkbench.comparisonViewMode` | `tree` | `tree` 树形；`list` 列表 |
 | `gitWorkbench.comparisonIconStyle` | `file` | `file` 文件图标（与更改一致）；`status` 变更状态图标。在“对比”的 **…** 菜单中切换并保存 |
 | `gitWorkbench.comparisonSortOrder` | `path` | `path` 路径；`name` 名称；`status` 状态 |

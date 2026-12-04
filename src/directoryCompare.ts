@@ -19,7 +19,14 @@ export class DirectoryComparison implements vscode.TreeDataProvider<ComparisonNo
   readonly onDidChangeFileDecorations = this.decorationsChanged.event;
   private readonly decorations = new Map<string, { uri: vscode.Uri; decoration: vscode.FileDecoration }>();
   private readonly decorationRegistration: vscode.Disposable;
-  private readonly tree: vscode.TreeView<ComparisonNode>;
+  private readonly scmTree: vscode.TreeView<ComparisonNode>;
+  private readonly sidebarTree: vscode.TreeView<ComparisonNode>;
+  private sidebar = false;
+  private active = false;
+  private session = 0;
+  private watchers: vscode.Disposable[] = [];
+  private refreshTimer?: ReturnType<typeof setTimeout>;
+  private get tree(): vscode.TreeView<ComparisonNode> { return this.sidebar ? this.sidebarTree : this.scmTree; }
   private git?: Git;
   private scope = '';
   private fileScope = false;
@@ -40,20 +47,36 @@ export class DirectoryComparison implements vscode.TreeDataProvider<ComparisonNo
   private previewGeneration = 0;
   private openingPreviews = 0;
 
-  constructor(private readonly openNative: (git: Git, base: string, file?: Change, target?: string) => Promise<ComparisonPreview>) {
+  constructor(private readonly openNative: (git: Git, base: string, file?: Change, target?: string) => Promise<ComparisonPreview>,
+    private readonly reportError: (error: unknown) => void) {
     void vscode.commands.executeCommand('setContext', 'gitWorkbench.comparisonActive', false);
-    this.tree = vscode.window.createTreeView('gitWorkbench.compareFiles', { treeDataProvider: this, showCollapseAll: true });
+    const options = { treeDataProvider: this, showCollapseAll: true };
+    this.scmTree = vscode.window.createTreeView('gitWorkbench.compareFiles', options);
+    this.sidebarTree = vscode.window.createTreeView('gitWorkbench.sidebarCompareFiles', options);
     this.decorationRegistration = vscode.window.registerFileDecorationProvider(this);
     this.readSettings();
     this.configurationListener = vscode.workspace.onDidChangeConfiguration(event => {
-      if (['comparisonViewMode', 'comparisonSortOrder', 'comparisonIconStyle'].some(key => event.affectsConfiguration(`gitWorkbench.${key}`))) this.readSettings();
+      const previous = this.sidebar;
+      if (['comparisonViewMode', 'comparisonSortOrder', 'comparisonIconStyle', 'comparisonLocation'].some(key => event.affectsConfiguration(`gitWorkbench.${key}`))) this.readSettings();
+      if (this.active && previous !== this.sidebar) {
+        this.watchWorkingTree();
+        if (this.sidebar && !this.target) void this.refresh(true).catch(this.reportError);
+        void this.focus().catch(this.reportError);
+      }
     });
     this.tabListener = vscode.window.tabGroups.onDidChangeTabs(async event => {
-      if (!this.openingPreviews && event.closed.some(tab => this.isPreview(tab))) await this.close(false);
+      if (!this.openingPreviews && event.closed.some(tab => this.isPreview(tab))) {
+        if (this.sidebar) this.preview = undefined;
+        else await this.close(false);
+      }
     });
   }
 
-  dispose(): void { this.listGeneration++; this.previewGeneration++; this.tabListener.dispose(); this.configurationListener.dispose(); this.decorationRegistration.dispose(); this.decorationsChanged.dispose(); this.tree.dispose(); this.changed.dispose(); }
+  dispose(): void {
+    this.active = false; this.session++; this.listGeneration++; this.previewGeneration++;
+    this.stopWatching(); this.tabListener.dispose(); this.configurationListener.dispose(); this.decorationRegistration.dispose();
+    this.decorationsChanged.dispose(); this.scmTree.dispose(); this.sidebarTree.dispose(); this.changed.dispose();
+  }
   provideFileDecoration(uri: vscode.Uri): vscode.FileDecoration | undefined { return this.decorations.get(uri.toString())?.decoration; }
   private resource(file: string): vscode.Uri {
     // A separate scheme keeps comparison statuses out of Explorer and working-tree Git decorations.
@@ -119,17 +142,24 @@ export class DirectoryComparison implements vscode.TreeDataProvider<ComparisonNo
   async open(git: Git, scope: string, revision: string, options: { target?: string; baseLabel?: string; targetLabel?: string; fileScope?: boolean } = {}): Promise<void> {
     if (!vscode.workspace.isTrusted) throw new Error(t("请先信任此工作区。"));
     requireModule('comparison');
-    const ticket = ++this.listGeneration;
     const base = assertHash(revision), target = options.target ? assertHash(options.target) : undefined;
+    const session = ++this.session;
+    this.stopWatching();
+    this.previewGeneration++; this.preview = undefined; this.active = false;
     this.git = git; this.scope = scope; this.base = base; this.target = target; this.query = '';
     this.fileScope = options.fileScope === true;
     this.baseLabel = options.baseLabel || base.slice(0, 8); this.targetLabel = options.targetLabel || target?.slice(0, 8) || t("工作区");
     this.files = []; this.nodes = []; this.changed.fire();
-    await this.refresh();
-    if (this.listGeneration !== ticket + 1 || this.git !== git) return;
+    try { await this.refresh(); } catch (error) {
+      if (this.session !== session) return;
+      await this.close(false); throw error;
+    }
+    if (this.session !== session) return;
+    this.active = true;
+    this.watchWorkingTree();
     await vscode.commands.executeCommand('setContext', 'gitWorkbench.comparisonActive', true);
     await this.focus();
-    if (this.git === git) await this.openPreview(this.files[0]);
+    if (this.session === session) await this.openPreview(this.files[0]);
   }
 
   private isPreview(tab: vscode.Tab, preview = this.preview): boolean {
@@ -139,34 +169,44 @@ export class DirectoryComparison implements vscode.TreeDataProvider<ComparisonNo
 
   async close(closeEditor = true): Promise<void> {
     const tabs = closeEditor ? vscode.window.tabGroups.all.flatMap(group => group.tabs).filter(tab => this.isPreview(tab)) : [];
+    this.active = false; this.session++; this.stopWatching();
     this.preview = undefined; this.previewGeneration++;
     this.listGeneration++;
     this.git = undefined; this.target = undefined; this.files = []; this.nodes = []; this.query = '';
     this.updateDecorations();
-    this.tree.message = undefined; this.tree.description = '';
+    for (const view of [this.scmTree, this.sidebarTree]) { view.message = undefined; view.description = ''; }
     this.changed.fire();
     await vscode.commands.executeCommand('setContext', 'gitWorkbench.comparisonActive', false);
     if (tabs.length) await vscode.window.tabGroups.close(tabs, true);
   }
 
   async focus(): Promise<void> {
+    const tree = this.tree, session = this.session;
+    const current = () => this.active && this.tree === tree && this.session === session;
+    if (!current()) return;
+    if (this.sidebar) {
+      await vscode.commands.executeCommand('workbench.view.extension.orbit-git-compare');
+      if (current()) await tree.reveal(this.nodes[0], { focus: true, select: false, expand: true });
+      return;
+    }
     await vscode.commands.executeCommand('workbench.view.scm');
     // reveal is the public TreeView API: it opens and expands this view without
     // depending on a generated <viewId>.focus command in the host editor.
-    await this.tree.reveal(this.nodes[0], { focus: true, select: false, expand: true });
+    if (!current()) return;
+    await tree.reveal(this.nodes[0], { focus: true, select: false, expand: true });
     const commands = await vscode.commands.getCommands(true);
-    if (commands.includes('views.moveViewUp')) {
+    if (current() && commands.includes('views.moveViewUp')) {
       // reveal can focus the tree before the pane's focused-view context settles.
       // The native move action reads that context, so focus the initialized pane first.
       if (commands.includes('gitWorkbench.compareFiles.focus')) await vscode.commands.executeCommand('gitWorkbench.compareFiles.focus');
       // Each visible view has a toggleVisibility command. The total across the
       // workbench bounds the number of upward moves; moving past the top is a no-op.
       const count = Math.max(3, commands.filter(command => command.endsWith('.toggleVisibility')).length);
-      for (let index = 0; index < count && this.git; index++) await vscode.commands.executeCommand('views.moveViewUp');
+      for (let index = 0; index < count && current(); index++) await vscode.commands.executeCommand('views.moveViewUp');
     }
     // Hosts can restore the pane's collapsed state while showing or moving it.
     // Expand the initialized pane once its visibility and location have settled.
-    if (this.git) await this.tree.reveal(this.nodes[0], { focus: true, select: false, expand: true });
+    if (current()) await tree.reveal(this.nodes[0], { focus: true, select: false, expand: true });
   }
 
   private updateTree(): void {
@@ -184,6 +224,7 @@ export class DirectoryComparison implements vscode.TreeDataProvider<ComparisonNo
 
   private readSettings(): void {
     const config = vscode.workspace.getConfiguration('gitWorkbench');
+    this.sidebar = config.get('comparisonLocation') === 'sidebar';
     this.mode = config.get('comparisonViewMode') === 'list' ? 'list' : 'tree';
     const sort = config.get('comparisonSortOrder');
     this.sort = sort === 'name' || sort === 'status' ? sort : 'path';
@@ -210,10 +251,14 @@ export class DirectoryComparison implements vscode.TreeDataProvider<ComparisonNo
     this.query = query.trim(); this.updateTree();
   }
 
-  async refresh(): Promise<void> {
+  async refresh(onlyIfChanged = false): Promise<void> {
     const git = this.repository(), scope = this.scope, base = this.base, target = this.target, ticket = ++this.listGeneration;
     const files = target ? (await git.compare(base, target)).filter(file => inScope(file.path, scope) || !!file.oldPath && inScope(file.oldPath, scope)) : await workingChanges(git, scope, base);
     if (ticket !== this.listGeneration || git !== this.git) return;
+    if (onlyIfChanged && files.length === this.files.length && files.every((file, i) => {
+      const before = this.files[i];
+      return file.path === before.path && file.status === before.status && file.oldPath === before.oldPath;
+    })) return;
     this.files = files;
     this.updateTree();
   }
@@ -232,5 +277,50 @@ export class DirectoryComparison implements vscode.TreeDataProvider<ComparisonNo
       const preview = await this.openNative(this.repository(), this.base, file, this.target);
       if (ticket === this.previewGeneration) this.preview = preview;
     } finally { this.openingPreviews--; }
+  }
+
+  private stopWatching(): void {
+    clearTimeout(this.refreshTimer);
+    for (const watcher of this.watchers) watcher.dispose();
+    this.watchers = [];
+  }
+
+  private watchWorkingTree(): void {
+    this.stopWatching();
+    const git = this.git;
+    if (!this.sidebar || !this.active || !git || this.target) return;
+    const subscriptions = this.watchers;
+    let refreshing = false, pending = false;
+    const queue = () => {
+      if (subscriptions !== this.watchers) return;
+      pending = true;
+      clearTimeout(this.refreshTimer);
+      if (refreshing) return;
+      this.refreshTimer = setTimeout(async () => {
+        refreshing = true; pending = false;
+        try { await this.refresh(true); } catch (error) {
+          if (subscriptions === this.watchers) this.reportError(error);
+        } finally {
+          refreshing = false;
+          if (pending) queue();
+        }
+      }, 180);
+    };
+    const watch = (pattern: vscode.RelativePattern, changed: (uri: vscode.Uri) => void) => {
+      const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+      subscriptions.push(watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed));
+    };
+    watch(new vscode.RelativePattern(git.root, '**/*'), uri => {
+      const file = path.relative(git.root, uri.fsPath).split(path.sep).join('/');
+      if (file.split('/').includes('.git')) return;
+      if (inScope(file, this.scope) || inScope(this.scope, file) || path.posix.basename(file) === '.gitignore') queue();
+    });
+    subscriptions.push(vscode.window.onDidChangeWindowState(state => { if (state.focused) queue(); }));
+    // The index may live outside the workspace in a linked Git worktree.
+    void git.run(['rev-parse', '--git-path', 'index']).then(value => {
+      if (subscriptions !== this.watchers) return;
+      const index = path.resolve(git.root, value.trimEnd());
+      watch(new vscode.RelativePattern(path.dirname(index), path.basename(index)), queue);
+    }).catch(error => { if (subscriptions === this.watchers) this.reportError(error); });
   }
 }

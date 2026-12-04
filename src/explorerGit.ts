@@ -52,10 +52,11 @@ export async function rollbackScope(git: Git, scope: string): Promise<void> {
 }
 
 export async function workingChanges(git: Git, scope: string, base: string): Promise<Change[]> {
-  const files = parseChanges(await git.run(['diff', '--no-ext-diff', '--no-textconv', '--name-status', '-z', '-M', assertHash(base), '--', ...scopePaths(git, scope)]));
-  for (const file of await scopeChanges(git, scope)) {
-    if (file.status === '??' && !files.some(change => change.path === file.path)) files.push({ status: 'A', path: file.path });
-  }
+  const paths = scopePaths(git, scope);
+  const files = parseChanges(await git.run(['--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv', '--name-status', '-z', '-M', assertHash(base), '--', ...paths]));
+  const untracked = await git.run(['ls-files', '--others', '--exclude-standard', '-z', '--', ...paths]);
+  const trackedChanges = new Set(files.map(file => file.path));
+  for (const name of untracked.split('\0')) if (name && !trackedChanges.has(name)) files.push({ status: 'A', path: name });
   return files;
 }
 

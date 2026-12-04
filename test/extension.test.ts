@@ -91,6 +91,7 @@ const quickPicks: { labels: string[]; picked?: boolean[]; canPickMany?: boolean;
 const confirmationButtons: string[][] = [];
 interface ComparisonNode { name: string; path: string; file?: { path: string }; children?: ComparisonNode[]; }
 let comparisonProvider: { getChildren(node?: ComparisonNode): ComparisonNode[]; getParent(node: ComparisonNode): ComparisonNode | undefined; getTreeItem(node: ComparisonNode): { collapsibleState: number; description?: string; tooltip?: string; resourceUri?: Uri; iconPath?: { id: string }; command?: { arguments?: unknown[] } } } | undefined;
+const fileEvents = new Map<string, (uri: Uri) => void>();
 const windowStub = {
   onDidChangeWindowState: (listener: (state: { focused: boolean }) => void) => { windowStateListeners.add(listener); return { dispose: () => windowStateListeners.delete(listener) }; },
   tabGroups: {
@@ -111,7 +112,14 @@ const windowStub = {
   registerFileDecorationProvider: (provider: typeof decorationProvider) => { decorationProvider = provider; return disposable(); },
   createStatusBarItem: () => statusItem,
   createWebviewPanel: (viewType: string) => { const panel = new Panel(viewType); panels.push(panel); return panel; },
-  createTreeView: (id: string, options: { treeDataProvider: typeof comparisonProvider; showCollapseAll: boolean }) => { assert.equal(id, 'gitWorkbench.compareFiles'); assert.equal(options.showCollapseAll, true); comparisonProvider = options.treeDataProvider; comparisonTreeState = { message: undefined, description: '' }; return { get message() { return comparisonTreeState.message; }, set message(value: string | undefined) { comparisonTreeState.message = value; }, get description() { return comparisonTreeState.description; }, set description(value: string) { comparisonTreeState.description = value; }, dispose: noop, reveal: async (node: ComparisonNode | undefined, options: unknown) => { treeReveals.push({ node, options }); } }; },
+  createTreeView: (id: string, options: { treeDataProvider: typeof comparisonProvider; showCollapseAll: boolean }) => {
+    assert.equal(options.showCollapseAll, true);
+    comparisonProvider = options.treeDataProvider;
+    const state = { message: undefined as string | undefined, description: '' };
+    if (id === 'gitWorkbench.compareFiles') comparisonTreeState = state;
+    else assert.equal(id, 'gitWorkbench.sidebarCompareFiles');
+    return Object.assign(state, { dispose: noop, reveal: async (node: ComparisonNode | undefined, options: unknown) => { treeReveals.push({ node, options }); } });
+  },
   registerWebviewViewProvider: (id: string, provider: typeof viewProvider) => { assert.equal(id, 'gitWorkbench.log'); viewProvider = provider; return disposable(); },
   withProgress: async (_options: unknown, task: () => Promise<unknown>) => task(),
   showQuickPick: async (items: readonly (string | { label: string; picked?: boolean })[] = [], options?: { title?: string; placeHolder?: string; canPickMany?: boolean }) => { quickPicks.push({ picked: items.map(item => typeof item !== 'string' && item.picked === true), labels: items.map(item => typeof item === 'string' ? item : item.label), ...options }); pickerCalls++; return pickQueue.shift(); },
@@ -123,6 +131,7 @@ const windowStub = {
   showTextDocument: async () => undefined,
 };
 const vscodeStub = {
+  RelativePattern: class { constructor(readonly base: string, readonly pattern: string) {} },
   Uri, TabInputTextDiff, CancellationError, Range: class { constructor(readonly startLine: number, readonly startCharacter: number, readonly endLine: number, readonly endCharacter: number) {} }, ThemeColor: class { constructor(readonly id: string) {} }, ThemeIcon: class { static File = { id: 'file' }; static Folder = { id: 'folder' }; constructor(readonly id: string) {} },
   TreeItem: class { constructor(readonly label: string, readonly collapsibleState: number) {} },
   TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
@@ -162,6 +171,12 @@ const vscodeStub = {
     }),
     onDidChangeConfiguration: (listener: (event: ConfigurationEvent) => void) => { configurationCallbacks.add(listener); configurationListener = event => configurationCallbacks.forEach(callback => callback(event)); return { dispose: () => configurationCallbacks.delete(listener) }; },
     isTrusted: true, workspaceFolders: [] as { uri: Uri }[], onDidChangeTextDocument: disposable, onDidCloseTextDocument: disposable,
+    createFileSystemWatcher: ({ base, pattern }: { base: string; pattern: string }) => {
+      const key = path.join(base, pattern);
+      return { onDidCreate: disposable, onDidDelete: disposable, onDidChange: (listener: (uri: Uri) => void) => {
+        fileEvents.set(key, listener); return { dispose: () => fileEvents.delete(key) };
+      }, dispose: noop };
+    },
     registerTextDocumentContentProvider: (_scheme: string, provider: typeof revisionProvider) => { revisionProvider = provider; return disposable(); },
   },
   extensions: { getExtension: () => undefined },
@@ -808,12 +823,13 @@ test('directory comparison opens the SCM tree and a tracked native comparison ta
   assert.equal(manifest.contributes.views.scm[0].id, 'gitWorkbench.compareFiles');
   const strings = JSON.parse(await readFile(path.resolve(__dirname, '../../package.nls.zh-cn.json'), 'utf8'));
   assert.equal(strings[manifest.contributes.views.scm[0].name.slice(1, -1)], '对比');
-  assert.equal(manifest.contributes.views.scm[0].when, 'gitWorkbench.comparisonActive && config.gitWorkbench.modules.comparison');
+  assert.equal(manifest.contributes.views.scm[0].when, 'gitWorkbench.comparisonActive && config.gitWorkbench.modules.comparison && config.gitWorkbench.comparisonLocation != sidebar');
   assert.equal(manifest.contributes.views.scm[0].visibility, 'collapsed');
   assert.equal(comparisonProvider!.getTreeItem(nodes[0]).description, undefined);
   assert.equal(comparisonProvider!.getTreeItem(fileNode).tooltip, '');
   assert.match(comparisonTreeState.description, /↔ 工作区/);
-  assert.equal(manifest.contributes.viewsContainers.activitybar, undefined);
+  assert.equal(manifest.contributes.viewsContainers.activitybar[0].id, 'orbit-git-compare');
+  assert.equal(manifest.contributes.views['orbit-git-compare'][0].when, 'config.gitWorkbench.modules.comparison && config.gitWorkbench.comparisonLocation == sidebar');
   await commands.get('gitWorkbench.compare.select')!('folder/nested/a.txt');
   assert.equal(executed.at(-1), 'vscode.diff');
   const [left, right, , options] = commandArgs.at(-1)! as [Uri, Uri, string, unknown];
@@ -886,7 +902,7 @@ test('comparison view and sort preferences rebuild the same SCM tree, retain pat
   const manifest = JSON.parse(await readFile(path.resolve(__dirname, '../../package.json'), 'utf8'));
   const menu = manifest.contributes.menus['view/title'] as { command: string; group: string; when: string }[];
   assert.equal(menu.filter(item => item.command.includes('compare.view') || item.command.includes('compare.sort')).length, 5);
-  assert.ok(menu.filter(item => item.command.includes('compare.view') || item.command.includes('compare.sort')).every(item => item.when === 'view == gitWorkbench.compareFiles && config.gitWorkbench.modules.comparison' && !item.group.startsWith('navigation')));
+  assert.ok(menu.filter(item => item.command.includes('compare.view') || item.command.includes('compare.sort')).every(item => item.when === '(view == gitWorkbench.compareFiles || view == gitWorkbench.sidebarCompareFiles) && gitWorkbench.comparisonActive' && !item.group.startsWith('navigation')));
 }));
 
 test('comparison file icons use comparison statuses independently of working-tree files and clear decorations on close', async () => fixture(async (git, root) => {
@@ -954,7 +970,7 @@ test('comparison icon styles switch live, persist and retain list paths and nati
   const manifest = JSON.parse(await readFile(path.resolve(__dirname, '../../package.json'), 'utf8'));
   assert.equal(manifest.contributes.configuration.properties['gitWorkbench.comparisonIconStyle'].default, 'file');
   const entries = manifest.contributes.menus['view/title'].filter((entry: { command: string }) => entry.command.includes('compare.icons.'));
-  assert.equal(entries.length, 2); assert.ok(entries.every((entry: { when: string; group: string }) => entry.when === 'view == gitWorkbench.compareFiles && config.gitWorkbench.modules.comparison' && !entry.group.startsWith('navigation')));
+  assert.equal(entries.length, 2); assert.ok(entries.every((entry: { when: string; group: string }) => entry.when === '(view == gitWorkbench.compareFiles || view == gitWorkbench.sidebarCompareFiles) && gitWorkbench.comparisonActive' && !entry.group.startsWith('navigation')));
   assert.deepEqual(errors, []);
 }));
 
@@ -1005,6 +1021,65 @@ test('empty directory comparisons open an empty tracked native comparison tab', 
   assert.equal(await revisionProvider.provideTextDocumentContent(tabs[0].input.modified), '');
   assert.match(tabs[0].label, /对比 · 无变更/);
   assert.equal(panels.length, 0);
+  assert.deepEqual(errors, []);
+}));
+
+test('dedicated Compare survives closing a Diff, updates from disk, and moves the same session back to SCM', async () => fixture(async (_git, root) => {
+  const config = vscodeStub.workspace.getConfiguration();
+  await config.update('comparisonLocation', 'sidebar');
+  await writeFile(path.join(root, 'code.txt'), 'edited\n');
+  await commands.get('gitWorkbench.explorer.diff')!(Uri.file(root));
+  assert.ok(executed.includes('workbench.view.extension.orbit-git-compare'));
+  assert.ok(!executed.includes('workbench.view.scm'));
+  await windowStub.tabGroups.close(tabs[0]);
+  assert.deepEqual(comparisonFiles(), ['code.txt']);
+  const repoRoot = (await Git.discover(root)).root;
+  const notify = fileEvents.get(path.join(repoRoot, '**/*'))!;
+  const other = path.join(repoRoot, 'other.txt');
+  await writeFile(other, 'new\n');
+  notify(Uri.file(other));
+  const waitForFiles = async (expected: string[]) => {
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && comparisonFiles().sort().join('\n') !== expected.join('\n')) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.deepEqual(comparisonFiles().sort(), expected);
+  };
+  await waitForFiles(['code.txt', 'other.txt']);
+  assert.equal(tabs.length, 0, 'background changes never reopen the editor');
+  await rm(other);
+  notify(Uri.file(other));
+  await waitForFiles(['code.txt']);
+  await commands.get('gitWorkbench.compare.select')!('code.txt');
+  assert.equal(tabs[0].input.modified.fsPath, path.join(repoRoot, 'code.txt'));
+  const input = tabs[0].input;
+  await config.update('comparisonLocation', 'sourceControl');
+  assert.equal(tabs[0].input, input);
+  assert.deepEqual(comparisonFiles(), ['code.txt']);
+  assert.ok(executed.includes('workbench.view.scm'));
+  assert.equal(fileEvents.size, 0);
+  await windowStub.tabGroups.close(tabs[0]);
+  assert.deepEqual(comparisonFiles(), []);
+  assert.deepEqual(errors, []);
+}));
+
+test('dedicated Compare keeps fixed snapshots and clears its session on request or module disable', async () => fixture(async (git, root) => {
+  await git.mutate(['branch', 'old', 'HEAD~1']);
+  const { send, view } = await branchView();
+  await send('compare', 'refs/heads/old');
+  await vscodeStub.workspace.getConfiguration().update('comparisonLocation', 'sidebar');
+  await windowStub.tabGroups.close(tabs[0]);
+  assert.deepEqual(comparisonFiles(), ['code.txt']);
+  assert.equal(fileEvents.size, 0);
+  await commands.get('gitWorkbench.compare.close')!();
+  assert.deepEqual(comparisonFiles(), []);
+  await commands.get('gitWorkbench.explorer.diff')!(Uri.file(root));
+  assert.ok(fileEvents.size > 0);
+  const updated = nextMessage(view, 'snapshot');
+  await vscodeStub.workspace.getConfiguration().update('modules', { comparison: false });
+  await updated;
+  assert.equal(fileEvents.size, 0);
+  assert.equal(tabs.length, 0);
   assert.deepEqual(errors, []);
 }));
 

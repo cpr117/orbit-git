@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.2
+
+- Choose where to compare files: Source Control (default) or a dedicated Activity Bar sidebar. The sidebar keeps the comparison available after its Diff tab closes, and switching locations preserves the current comparison.
+- Refresh working-tree comparisons in the sidebar when files change on disk. Comparisons between two revisions stay fixed.
+- Show plain-text instructions in the empty sidebar without displaying Markdown asterisks.
+- Update the build-time file matcher to minimatch 11.0.8.
+
 ## 0.15.1
 
 - Keep the clicked changed file highlighted when opening Diff; preserve it when refreshing the same comparison.

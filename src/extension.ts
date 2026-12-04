@@ -410,7 +410,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       : target ? revisionUri({ git: repo, ref: target, file: file.path }) : vscode.Uri.file(repo.file(file.path));
     await vscode.commands.executeCommand('vscode.diff', left, right, t("对比 · {0} · {1} ↔ {2}", file?.path || t("无变更"), revision.slice(0, 8), target?.slice(0, 8) || t("工作区")), { preview: true, preserveFocus: true });
     return { original: left, modified: right };
-  });
+  }, error => output.appendLine(`Compare: ${String(error)}`));
   const workbench = new Workbench(context, comparison);
   context.subscriptions.push(workbench, vscode.window.registerWebviewViewProvider('gitWorkbench.log', workbench, { webviewOptions: { retainContextWhenHidden: true } }));
   context.subscriptions.push(comparison);
